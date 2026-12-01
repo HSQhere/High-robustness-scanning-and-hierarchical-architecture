@@ -93,8 +93,8 @@ flowchart TB
 | `layers/01_roi_detect` | 1（ROI 部分） | 640×640 副本 | `RoiProposal` 列表 | `valid=false`，流水线可回退全幅 |
 | `layers/02_geometry` | 2 | 原图 + ROI 四角 | `RoiImage`（原分辨率裁切/超分） | 返回原图裁切 + 低置信度 |
 | `layers/03_restore` | 3 | `RoiImage` + 可选定位图案 | 修补/透视校正后的 `RoiImage` + 掩膜 | 原样透传，标记未处理 |
-| `layers/04_binarize` | 4 | 灰度 ROI | 光照图、均衡图、二值图、`ScaleEstimate`、质量指标 | 返回多路结果 + 低置信度，不抛异常 |
-| `layers/05_decode` | 5 | 多路图像 + 相邻帧 | `DecodeResult` + 校验状态 | 明确区分空文本/非法任务码/后端不可用 |
+| `layers/04_binarize` | 4 | 灰度 ROI | 光照图、均衡灰度图、`ScaleEstimate`、质量指标 | 单路失败 + 诊断，不抛异常 |
+| `layers/05_decode` | 5 | `equalized` + 相邻帧 | `DecodeResult` + 校验状态 | 明确区分空文本/非法任务码/后端不可用 |
 | `layers/06_quality` | 6 | 图像 + 解码诊断 | `QualityReport` + `Action` | 默认 `kFail`，不猜 |
 | `layers/07a_multiexposure` | 7-1 | 相机 + 当前参数 | 融合帧 | 融合失败则回退单帧 |
 | `layers/07b_inpaint` | 7-2 | 受损 ROI + 掩膜 | 修补 ROI + 不确定性 | 模型缺失则回退传统修补 |
@@ -137,7 +137,7 @@ layers/<阶段>/
 ## 7. 配置与可复现
 
 - 一份主配置 `config/pipeline.json`，按阶段分节；阶段内默认值写在 C++ 配置结构里，JSON 只覆盖。
-- 实验配置放 `layers/<阶段>/experiments/configs/`，不修改主配置。
+- 实验配置不修改主配置；当前步骤 4 的正式参数见 `layers/04_binarize/README.md` 与 `config/pipeline.example.json`，离线实验入口集中在 `layers/04_binarize/experiments/run.py`。
 - 配置结构带 `api_version`；不兼容变更必须升版本并写迁移说明。
 - 每次运行写 `run_meta.json`，配置哈希用规范化 JSON 的 SHA-256。
 
@@ -169,4 +169,4 @@ layers/<阶段>/
 - [ ] 相机 SDK 与包围曝光能力（是否支持硬件 bracketing）。
 - [ ] ROI 检测模型选型：YOLOv8n、QRDet 或两者并联。
 - [ ] 超分/修补模型是否上 Jetson TensorRT，以及可接受的尾延迟。
-- [ ] 主配置文件的最终字段与 `api_version=1` 的冻结时间。
+- [ ] 主配置文件的最终字段；当前公共 API 已为 v2，配置结构仍待现场标定后冻结。

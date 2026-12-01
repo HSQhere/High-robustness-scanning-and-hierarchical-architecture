@@ -1,7 +1,7 @@
 # 04 实验：数据、指标、矩阵与复现规范
 
 > 目标：让任何队员拿到同一份数据、同一份配置、同一个 commit，就能复现同一张表。
-> 当前实验只覆盖**步骤 4（光照均衡 + 二值化）**；其余阶段只有接口，没有可报告的数据。
+> 当前实验只覆盖**步骤 4（尺度估计 + 优化光照均衡）**；其余阶段只有接口，没有可报告的数据。
 
 ## 1. 数据集
 
@@ -47,20 +47,18 @@
 
 必须分别报告：
 
-- `original`：原图直接解码。
-- `equalized`：光照均衡图解码。
-- `binary`：自适应二值图解码。
-- `union`：三路任一成功。
+- `original`：原图直接解码，仅作评估基线。
+- `equalized`：优化均衡灰度图解码，作为正式生产单路指标。
 - 按后端分：`cv2.QRCodeDetector`、`WeChatQRCode`、`ZXing`、`Quirc`。
 - 任务码合法率：文本非空 **且** `ParseTaskCode` 通过。
 
-> 只报 `union` 会掩盖单路退化；只报单路会低估实际链路。两个都要报。
+不再报告 binary 或多路 union。历史 union 可以解释旧实验，但不能作为当前生产正确率。
 
 ### 2.3 质量与代价
 
 | 指标 | 定义 | 用途 |
 |---|---|---|
-| `saturation_ratio` | 灰度 ≥250 的像素比例 | 判断信息是否不可逆丢失 |
+| `saturated_ratio` | 灰度 ≥250 的像素比例 | 判断信息是否不可逆丢失 |
 | `dark_ratio` | 灰度 ≤5 的像素比例 | 判断欠曝/阴影死区 |
 | `missing_area_ratio` | 不可读模块面积 / 码面积 | 触发修补/重拍 |
 | `psnr/ssim` | 与 clean 参考图比较 | 合成集增强质量 |
@@ -80,55 +78,54 @@
 | 变体 | 说明 |
 |---|---|
 | `scanline` | 多阈值 + 1:1:3:1:1 游程，0.5 px 分箱，支持度/拟合误差打分 |
-| `canny_strict` | 字面相邻比例 `9/11, 11/27, 27/11, 11/9`，T=0.2 |
-| `canny_norm` | 归一化比例向量 `[9,11,27,11,9]/67`，尺度无关 |
-| `canny_norm_round` | `canny_norm` + 模块四舍五入到整数像素 |
-| `canny_relaxed` | 放宽比例/拟合容差 |
-| `hybrid` | 同时运行 `canny_norm` 与 `scanline`；相对差 ≤20% 时优先 Canny，分歧大时以 scanline 为准 |
+
+> 2026-11-24 已移除 `canny_*` 与 `hybrid`。下表其余行与后续历史数据仅用于解释旧实验，不能再复现。
 
 数据：40 张 `illum_*`、11 个基础条件、2 个透视条件（各取一张唯一图，共 53 张）。
-输出：模块误差、失败/歧义、三路解码、union、p50 耗时。
-C++ 实测（OpenCV 4.14）：`hybrid` 0 失败、模块误差 mean 0.06 / max 0.19 px、三路 union 52/53；`blur_1` 与 `rot_45` 正确回退扫描线。
+输出：模块误差、失败/歧义、original/equalized 基线解码、p50/p95 耗时。
+当前 C++ smoke 采用 scanline + 优化均衡单路；旧 Canny/hybrid 数字只作历史摘要。
 
-### E4.2 预处理消融
+### E4.2 当前方案的小范围微调
 
-| 因子 | 水平 | 观察指标 |
+| 因子 | 水平（按实际实验记录） | 观察指标 |
 |---|---|---|
-| 去噪 | none / median3 / bilateral / gaussian | 模块误差、三路解码、耗时 |
-| 均值窗 | 1× / 3× module | 二值解码、PSNR/SSIM |
-| 闭运算核 | 2× / 3× / 4× module | 光照图平坦度、解码 |
-| 缩放常数 | 180 / 200 / 220 | 过曝/欠曝比例、解码 |
-| 自适应 C | 0 / 3 / 5 | 二值图黑/白比例、解码 |
-| 阈值方式 | mean / gaussian | 解码、耗时 |
+| 去噪 | none / median3（必要时再比较其他） | equalized 正确率、模块误差、耗时 |
+| 均值窗 | 2×module 附近少量候选 | 暗区动态范围、失败集合 |
+| 闭运算核 | 5×module 附近少量候选 | 光照图平坦度、失败集合 |
+| 缩放常数 | 以 200 为中心的少量候选 | 灰度对比与过曝比例 |
 
-每个因子只变一个，其余固定；报告主效应，不做未经验证的多因子调参。
+每次只变一个因子；不再扫描 adaptive C、阈值方式或新增二值化路线。
 
-### E4.3 三路输出必要性
+### E4.3 单路失败分析
 
-- 分别统计 original / equalized / binary 的失败集合，验证“失败集合不重叠”。
-- 必须给出 union 与单路差值；若某路长期无贡献，才能讨论裁剪。
+- 主报告必须给 equalized 单路正确率，不用 union 掩盖失败。
+- 对失败图记录：尺度估计、饱和比例、暗区动态范围、模糊与几何状态。
+- 只有重复实验显示稳定收益且成本可接受，才调整冻结默认值。
 
 ### E4.4 真实 ROI 抽查
 
 - 从后续现场采集的 ROI 帧（多角度/遮挡/镜面光/色温/缩放）抽帧后跑步骤 4。
-- 重点记录：局部镜面高光、半透明遮罩、实体遮挡、色温差异、缩放。
-- 观察：`saturation_ratio` 与 `missing_area_ratio` 是否能区分“可救”和“不可救”。
+- 观察 `saturated_ratio`、`missing_area_ratio` 是否能区分可恢复与不可恢复。
 
 ### E4.5 C++ 与 Python 黄金对照
 
-- 用同一批图、同一组参数，Python 参考实现与 C++ 实现逐像素比较。
-- 模块尺度：整数/半像素量化差异必须为 0；浮点估计容差 `≤1e-3 px`。
-- 二值图：不一致像素比例 `≤0.1%`，且差异必须能由 OpenCV 版本/边界处理解释。
-- 中间图（illumination/equalized）：PSNR `≥50 dB` 或逐像素容差 `≤1`。
-- 不通过则不得把 C++ 结果接入流水线。
+- 同一输入与参数下比较 `illumination/equalized`，逐像素容差 `≤1`。
+- 模块尺度差异为 0（量化后）或浮点容差 `≤1e-3 px`。
+- 扫描线内部的 Otsu/自适应掩膜不是最终二值输出，不要求生成 binary 参考图。
 
 ### E4.6 与解码的联合实验
 
-- 固定解码器（WeChat/ZXing），比较“只用原图”“原图+均衡+二值”“加三帧”的端到端成功率。
-- 记录每增加一路/一帧的耗时增量，验证是否值得。
-- 任务码合法率单独统计，不能只看“解出文本”。
+- 固定 WeChat，报告 equalized 单路成功率、Process 与解码耗时、三帧收益。
+- original 只作基线；任务码合法率单独统计，不能只看文本非空。
 
-## 4. 旧实验基线（可复现，供重构对照）
+### E4.7 当前生产方向
+
+- 代码、数据和最终说明统一在 [`layers/04_binarize/experiments/README.md`](../layers/04_binarize/experiments/README.md)。
+- 生产只采用 `mean2/close5/scale200` 优化均衡灰度图直送 WeChat，**不设置 Paper 2 备用**。
+- held-out synthetic 历史对照：原图 168/324、优化均衡 222/324、Paper 1 最佳调参 130/324；Paper 2 与两路并集只用于解释取舍。
+- 不再保留 Niblack、严格论文中间图或旧参数扫描；Paper 1 仅保留最终对照行。
+
+## 4. 旧实验基线（历史摘要，不再复现）
 
 > 来源：旧 `perception` 工程，Python + OpenCV 4.10，合成集；**不是 C++/Jetson 数据**。
 > 详细数据见旧仓库 `tests/qrv2/qr_dynamic_illumination_demo/experiments/README.md`。
@@ -165,7 +162,7 @@ C++ 实测（OpenCV 4.14）：`hybrid` 0 失败、模块误差 mean 0.06 / max 0
 ### 4.3 C++ 实测（2026-11-23，OpenCV 4.14）
 
 环境：MSYS2 GCC 16.2、OpenCV 4.14、`denoise=none`、53 张唯一图。
-完整结果：[`step4_baseline/report.md`](../layers/04_binarize/experiments/results/step4_baseline/report.md)。
+历史表格保留用于追溯，旧结果文件已清理；当前有效结果见 [`experiments/README.md`](../layers/04_binarize/experiments/README.md)。
 
 | 数据集 | 变体 | 失败 | 歧义 | 模块误差 mean/max (px) | 三路解码 orig/eq/bin/union | p50/p95 (ms) |
 |---|---|---:|---:|---|---:|---:|
@@ -214,7 +211,7 @@ layers/<阶段>/experiments/
   "run_id": "20261123T120000Z_scanline_vs_canny",
   "git_commit": "<sha>",
   "git_dirty": false,
-  "api_version": 1,
+  "api_version": 2,
   "opencv_version": "4.x.x",
   "backend_versions": {"wechat": "...", "zxing": "..."},
   "config_path": "configs/estimator_compare.json",
@@ -231,10 +228,17 @@ layers/<阶段>/experiments/
 
 ```text
 apps/qrscan_eval --config <json> --dataset <registry-key> --out <run_dir>
-apps/qrscan_cli  --image <path> --estimator scanline|canny|hybrid --out <dir>
+apps/qrscan_cli  --image <path> --estimator scanline --out <dir>
 ```
 
 在入口实现前，实验脚本可以先用 Python 参考实现；结果必须标注“未接入 C++”。
+
+## 5.1 当前方案的复现边界
+
+步骤 4 的当前实验与生产均收敛为“优化均衡灰度图直送 WeChat”。Paper 2 `2×Size` 和两路并集只保留作历史对照，不进入生产路由。冻结参数、主验证结果、两张对比图和运行命令统一维护在
+[`layers/04_binarize/experiments/README.md`](../layers/04_binarize/experiments/README.md)，不再保留独立论文复现文档和旧参数扫描入口。
+
+保留的逐图数据仍区分调参来源与 held-out 来源；所有路径从实际输入自动估计 Size。Paper 1 最佳调参只作历史对照，没有对齐 GT 时不报告 PSNR/SSIM/模块错误率。OpenCV 5 使用内建 WeChat ONNX；历史单次延迟不能视为 Jetson 指标。
 
 ## 6. 报告模板
 
@@ -248,7 +252,7 @@ apps/qrscan_cli  --image <path> --estimator scanline|canny|hybrid --out <dir>
 - 对照：<变体列表>
 
 ## 聚合结果
-| 变体 | 失败 | 歧义 | 模块误差 mean/max | 解码 orig/eq/bin/union | p50/p95 |
+| 变体 | 失败 | 歧义 | 模块误差 mean/max | 解码 orig/equalized | p50/p95 |
 ...
 
 ## 逐图异常

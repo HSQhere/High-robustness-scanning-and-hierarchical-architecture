@@ -9,14 +9,14 @@
 1. 相机按预设固定曝光、ISO、色温、亮度等参数，采集原始帧；将原始帧压缩到约 640×640，送入 YOLOv8n / QRDet 做 ROI 检测（视场角过大或二维码过远时启用）。
 2. 用 ROI 角点把目标区域**重映射回原图**并裁切；分辨率不足时评估超分或二维码专用重构。
 3. 必要时用传统 CV 修补边界，并做透视校正。
-4. 使用“闭运算估计光照 + 除法均衡 + 自适应二值化”解决光照不均；噪声大时先滤波。
-5. 输入微信二维码识别器，连续 3 帧校验；不一致或为空时按置信度回退到第 3 步之后（重新二值化/换路）。
+4. 使用 scanline 估计模块尺度，以 `mean=2×module、close=5×module、scale=200` 做光照均衡；灰度图直接送微信二维码识别器，不再做最终二值化。
+5. 连续 3 帧校验；不一致或为空时按置信度重试估计、微调均衡参数或回到几何/曝光处理，不切换预处理路线。
 6. 过曝/欠曝导致信息缺失时，由判别器综合缺失面积、CNN 处理时间、置信度和代价函数，选择后续路径：
    - 7-1 多重曝光包围：以上一预设值和阈值分别拍 3 张，按光照拼合后回到第 5 步；
    - 7-2 受损修补 CNN：把局部损坏的码修到可读后回到第 5 步。
 
 > **团队决定**：现场一帧最多出现一个合法任务码；扫码只在静止时进行。  
-> **当前开发重点**：第 4 步（本仓库 `layers/04_binarize`），由本模块负责人重构旧实验代码，并补齐“扫描线 vs Canny”对照实验。
+> **当前开发重点**：第 4 步（本仓库 `layers/04_binarize`）已收敛为优化均衡单路；后续围绕 mean2/close5 邻域、尺度稳定性和真实 ROI 做微调与验证。
 
 ## 2. 总体流程
 
@@ -28,12 +28,12 @@ flowchart TD
     C -->|"未命中"| Z["失败 / 提示重拍<br/>保留诊断信息"]
     D --> E["原分辨率裁切<br/>+ 可选超分"]
     E --> F["步骤 3 边界修补 + 透视校正<br/>传统 CV"]
-    F --> G["步骤 4 光照均衡 + 自适应二值化<br/>闭运算除法"]
-    G --> H["解码<br/>WeChat QR 主后端 + 备选后端"]
+    F --> G["步骤 4 scanline + 优化光照均衡<br/>mean2 / close5 / scale200"]
+    G --> H["解码<br/>均衡灰度图直送 WeChat QR"]
     H --> I["相邻三帧校验<br/>文本一致且任务码合法"]
     I -->|"通过"| J["输出任务码"]
     I -->|"为空 / 不一致 / 校验失败"| K["步骤 6 质量判别器<br/>缺失面积 + 置信度 + 耗时 + 代价"]
-    K -->|"换估计器 / 回退原图"| G
+    K -->|"重试估计 / 微调均衡参数"| G
     K -->|"过曝或欠曝"| L["7-1 多重曝光包围<br/>3 帧光照融合"]
     K -->|"局部损坏 / 遮挡"| M["7-2 受损修补 CNN"]
     K -->|"不可恢复"| Z
@@ -41,7 +41,7 @@ flowchart TD
     M --> H
 ```
 
-图中的“步骤 4”对应本仓库 `layers/04_binarize`。仓库在任务描述的步骤 1 内额外拆出了独立的采集阶段 `00_capture`，但二值化仍保持第 4 步的编号，便于和原流程对照。
+图中的“步骤 4”对应本仓库 `layers/04_binarize`。历史目录和类型名为兼容保留，但当前第 4 步只输出优化均衡灰度图，不输出最终二值图。
 
 ## 3. 分层与目录
 
@@ -65,7 +65,7 @@ layers/<阶段>/
 | `layers/01_roi_detect` | 1b | YOLOv8n / QRDet ROI 检测 | 骨架 |
 | `layers/02_geometry` | 2 | 角点重映射、原图裁切、可选超分 | 骨架 |
 | `layers/03_restore` | 3 | 传统边界修补、透视校正 | 骨架 |
-| `layers/04_binarize` | 4 | 光照均衡 + 自适应二值化；扫描线/Canny 可切换 | **已实现 + 实验** |
+| `layers/04_binarize` | 4 | scanline 尺度估计 + 优化光照均衡灰度输出 | **API v2 已实现 + 实验** |
 | `layers/05_decode` | 5 | WeChat / ZXing 解码、三帧校验 | 骨架 |
 | `layers/06_quality` | 6 | 质量判别、缺失面积、代价函数 | 骨架 |
 | `layers/07a_multiexposure` | 7-1 | 多重曝光包围与融合 | 骨架 |
@@ -116,7 +116,7 @@ layers/<阶段>/
 ## 8. 当前状态
 
 - `04_binarize` 已完成 C++ 实现、CLI、批量评估、单元测试和 53 张唯一图实验；其余阶段为接口与目录骨架。
-- 实验主结果：[`step4_baseline/report.md`](layers/04_binarize/experiments/results/step4_baseline/report.md)。`hybrid` 在 53 张上 0 失败、模块误差 max 0.19 px、三路 union 52/53。
+- 实验方案与主结果：[`layers/04_binarize/experiments/README.md`](layers/04_binarize/experiments/README.md)。当前生产默认 `mean2/close5/scale200` 灰度均衡直送 WeChat；Paper 2 与两路并集仅作历史对照，不进入生产路由。
 - 当前数据集 53 张随仓库提交，不依赖外部路径或注册表。
 
 ## 9. 快速开始
@@ -130,14 +130,14 @@ cmake --build build -j 4
 # 单元/冒烟测试
 ./build/test_binarize
 
-# 单图：输出 input/illumination/equalized/binary/montage/result.json
+# 单图：输出 input/illumination/equalized/montage/result.json（API v2）
 ./build/qrscan_cli --image layers/04_binarize/data/input/qr_samples/clean_200_00.png \
-                   --estimator hybrid --out out/clean_200
+                   --estimator scanline --out out/clean_200
 
 # 53 张批量实验
 ./build/qrscan_eval --dataset layers/04_binarize/data/input/qr_samples \
-                    --out layers/04_binarize/experiments/results/step4_baseline \
-                    --run-id step4_baseline
+                    --out layers/04_binarize/experiments/results/current_cpp \
+                    --run-id current_cpp
 ```
 
 > Windows 运行时如果同时装了 MSYS2 和 vcpkg，建议把 vcpkg 的 `bin` 放到 `PATH` 最前，避免

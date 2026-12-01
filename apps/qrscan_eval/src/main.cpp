@@ -25,7 +25,6 @@ using qrscan::Status;
 using qrscan::binarize::BinarizeConfig;
 using qrscan::binarize::BinarizeResult;
 using qrscan::binarize::Binarizer;
-using qrscan::binarize::CannyVariant;
 using qrscan::binarize::EstimatorKind;
 
 namespace {
@@ -51,10 +50,8 @@ struct VariantMetrics {
   bool fail = true;
   bool dec_original = false;
   bool dec_equalized = false;
-  bool dec_binary = false;
   bool exp_original = false;
   bool exp_equalized = false;
-  bool exp_binary = false;
   double saturated_ratio = 0.0;
   double dark_ratio = 0.0;
   double illumination_cv = 0.0;
@@ -68,8 +65,7 @@ struct Row {
 
 struct VariantSpec {
   std::string name;
-  EstimatorKind estimator = EstimatorKind::kHybrid;
-  CannyVariant canny = CannyVariant::kNorm;
+  EstimatorKind estimator = EstimatorKind::kScanline;
 };
 
 struct Summary {
@@ -81,11 +77,8 @@ struct Summary {
   int le_1 = 0;
   int dec_original = 0;
   int dec_equalized = 0;
-  int dec_binary = 0;
-  int dec_union = 0;
   int exp_original = 0;
   int exp_equalized = 0;
-  int exp_binary = 0;
   std::vector<double> errors;
   std::vector<double> total_ms;
   std::vector<double> scale_ms;
@@ -98,9 +91,8 @@ void PrintUsage() {
       << "  --out <dir>         default layers/04_binarize/experiments/results/run_<time>\n"
       << "  --run-id <id>       default timestamp\n"
       << "  --config <json>     base binarize config\n"
-      << "  --variants <list>   default scanline,canny_strict,canny_norm,canny_norm_round,canny_relaxed,hybrid\n"
-      << "  --no-save           do not write per-image outputs\n"
-      << "  --save-all          save illumination/equalized/binary for every variant\n";
+      << "  --variants <list>   default scanline (only supported variant)\n"
+      << "  --no-save           do not write per-image outputs\n";
 }
 
 std::string Trim(const std::string& value) {
@@ -227,7 +219,6 @@ cv::Mat MakeMontage(const BinarizeResult& result) {
   panels.emplace_back("input", ToBgr(result.original));
   panels.emplace_back("illumination", ToBgr(result.illumination));
   panels.emplace_back("equalized", ToBgr(result.equalized));
-  panels.emplace_back("binary", ToBgr(result.binary));
   int width = 0;
   int height = 0;
   for (const auto& panel : panels) {
@@ -318,13 +309,8 @@ void AddToSummary(const Meta& meta, const VariantMetrics& metrics,
   }
   summary->dec_original += metrics.dec_original ? 1 : 0;
   summary->dec_equalized += metrics.dec_equalized ? 1 : 0;
-  summary->dec_binary += metrics.dec_binary ? 1 : 0;
-  summary->dec_union +=
-      (metrics.dec_original || metrics.dec_equalized || metrics.dec_binary) ? 1
-                                                                           : 0;
   summary->exp_original += metrics.exp_original ? 1 : 0;
   summary->exp_equalized += metrics.exp_equalized ? 1 : 0;
-  summary->exp_binary += metrics.exp_binary ? 1 : 0;
   summary->total_ms.push_back(metrics.total_ms);
   summary->scale_ms.push_back(metrics.scale_ms);
 }
@@ -355,7 +341,7 @@ void WriteReport(const fs::path& path, const std::string& run_id,
                  const std::vector<Row>& rows,
                  const std::map<std::string, std::map<std::string, Summary>>&
                      summaries,
-                 bool save_outputs, bool save_all) {
+                 bool save_outputs) {
   std::ofstream out(path);
   if (!out) {
     return;
@@ -375,7 +361,7 @@ void WriteReport(const fs::path& path, const std::string& run_id,
   out << "- OpenCV: " << CV_VERSION << "\n";
   out << "- build commit: `" << QRSCAN_GIT_COMMIT << "`\n";
   out << "- output: " << (save_outputs ? "已保存逐图输出" : "未保存逐图输出");
-  out << (save_all ? "（所有变体三路）" : "（hybrid 三路，其余变体仅二值图）")
+  out << "（scanline + 优化均衡单路）"
       << "\n\n";
 
   struct GroupInfo {
@@ -395,7 +381,7 @@ void WriteReport(const fs::path& path, const std::string& run_id,
         << (group_it->second.empty() ? 0 : group_it->second.begin()->second.n)
         << "）\n\n";
     out << "| variant | fail | ambiguous | module err mean/max (px) | "
-           "decode orig/eq/bin/union | p50/p95 ms |\n";
+           "decode orig/equalized | p50/p95 ms |\n";
     out << "|---|---:|---:|---|---:|---:|\n";
     for (const VariantSpec& variant : variants) {
       const auto it = group_it->second.find(variant.name);
@@ -406,8 +392,7 @@ void WriteReport(const fs::path& path, const std::string& run_id,
       out << "| `" << variant.name << "` | " << s.fail << " | " << s.ambiguous
           << " | " << Fixed(MeanOf(s.errors)) << " / "
           << Fixed(MaxOf(s.errors)) << " | " << s.dec_original << "/"
-          << s.dec_equalized << "/" << s.dec_binary << "/" << s.dec_union
-          << " | " << Fixed(Percentile(s.total_ms, 0.5)) << " / "
+          << s.dec_equalized << " | " << Fixed(Percentile(s.total_ms, 0.5)) << " / "
           << Fixed(Percentile(s.total_ms, 0.95)) << " |\n";
     }
     out << "\n";
@@ -488,8 +473,8 @@ void WriteReport(const fs::path& path, const std::string& run_id,
 
   out << "\n## 说明\n\n";
   out << "- 模块误差只在有真值的图上统计；透视条件无精确单模块真值。\n";
-  out << "- `decode` 为三路非空文本计数；任务码合法性尚未接入。\n";
-  out << "- `hybrid` = 同时运行 `canny_norm` 与 `scanline`；相对差 ≤20% 时优先 Canny，分歧大时以 scanline 为准。\n";
+  out << "- `decode` 分别报告 original 基线和 equalized 正式单路的非空文本计数；任务码合法性尚未接入。\n";
+  out << "- `scanline` 是唯一估计器；Canny/hybrid 已于 2026-11-24 移除，旧对照表仅作历史记录。\n";
   out << "- 本报告由 `qrscan_eval` 自动生成，结论需人工复核。\n";
 }
 
@@ -501,9 +486,9 @@ void WriteCsv(const fs::path& path, const std::vector<Row>& rows,
   }
   out << "file,category,split,condition,gt_module_px,variant,module_px,"
          "error_px,fail,ambiguous,support,candidates,fit_error,confidence,"
-         "total_ms,scale_ms,decode_original,decode_equalized,decode_binary,"
-         "decode_union,expected_original,expected_equalized,expected_binary,"
-         "saturation_ratio,dark_ratio,illumination_cv,sharpness\n";
+         "total_ms,scale_ms,decode_original,decode_equalized,"
+         "expected_original,expected_equalized,"
+         "saturated_ratio,dark_ratio,illumination_cv,sharpness\n";
   out << std::fixed << std::setprecision(4);
   for (const Row& row : rows) {
     for (const VariantSpec& variant : variants) {
@@ -523,10 +508,8 @@ void WriteCsv(const fs::path& path, const std::vector<Row>& rows,
           << m.support << "," << m.candidates << "," << m.fit_error << ","
           << m.confidence << "," << m.total_ms << "," << m.scale_ms << ","
           << (m.dec_original ? 1 : 0) << "," << (m.dec_equalized ? 1 : 0) << ","
-          << (m.dec_binary ? 1 : 0) << ","
-          << ((m.dec_original || m.dec_equalized || m.dec_binary) ? 1 : 0)
-          << "," << (m.exp_original ? 1 : 0) << ","
-          << (m.exp_equalized ? 1 : 0) << "," << (m.exp_binary ? 1 : 0) << ","
+          << (m.exp_original ? 1 : 0) << ","
+          << (m.exp_equalized ? 1 : 0) << ","
           << m.saturated_ratio << "," << m.dark_ratio << ","
           << m.illumination_cv << "," << m.sharpness << "\n";
     }
@@ -566,13 +549,10 @@ void WriteMetricsJson(
       fs << "decode" << "{";
       fs << "original" << s.dec_original;
       fs << "equalized" << s.dec_equalized;
-      fs << "binary" << s.dec_binary;
-      fs << "union" << s.dec_union;
       fs << "}";
       fs << "expected" << "{";
       fs << "original" << s.exp_original;
       fs << "equalized" << s.exp_equalized;
-      fs << "binary" << s.exp_binary;
       fs << "}";
       fs << "}";
     }
@@ -608,11 +588,9 @@ void WriteMetricsJson(
       fs << "decode" << "{";
       fs << "original" << (m.dec_original ? 1 : 0);
       fs << "equalized" << (m.dec_equalized ? 1 : 0);
-      fs << "binary" << (m.dec_binary ? 1 : 0);
-      fs << "union" << ((m.dec_original || m.dec_equalized || m.dec_binary) ? 1 : 0);
       fs << "}";
       fs << "quality" << "{";
-      fs << "saturation_ratio" << m.saturated_ratio;
+      fs << "saturated_ratio" << m.saturated_ratio;
       fs << "dark_ratio" << m.dark_ratio;
       fs << "illumination_cv" << m.illumination_cv;
       fs << "sharpness" << m.sharpness;
@@ -628,7 +606,7 @@ void WriteMetricsJson(
 void WriteRunMeta(const fs::path& path, const std::string& run_id,
                   const fs::path& dataset, const fs::path& manifest,
                   const std::vector<VariantSpec>& variants, std::size_t images,
-                  bool save_outputs, bool save_all) {
+                  bool save_outputs) {
   cv::FileStorage fs(path.string(), cv::FileStorage::WRITE);
   std::time_t now = std::time(nullptr);
   std::tm* local = std::localtime(&now);
@@ -650,23 +628,12 @@ void WriteRunMeta(const fs::path& path, const std::string& run_id,
   }
   fs << "]";
   fs << "save_outputs" << (save_outputs ? 1 : 0);
-  fs << "save_all" << (save_all ? 1 : 0);
 }
 
 bool BuildVariants(const std::string& list,
                    std::vector<VariantSpec>* variants) {
   std::map<std::string, VariantSpec> known;
-  known["scanline"] = {"scanline", EstimatorKind::kScanline,
-                       CannyVariant::kNorm};
-  known["canny_strict"] = {"canny_strict", EstimatorKind::kCanny,
-                           CannyVariant::kStrict};
-  known["canny_norm"] = {"canny_norm", EstimatorKind::kCanny,
-                          CannyVariant::kNorm};
-  known["canny_norm_round"] = {"canny_norm_round", EstimatorKind::kCanny,
-                                CannyVariant::kNormRound};
-  known["canny_relaxed"] = {"canny_relaxed", EstimatorKind::kCanny,
-                             CannyVariant::kRelaxed};
-  known["hybrid"] = {"hybrid", EstimatorKind::kHybrid, CannyVariant::kNorm};
+  known["scanline"] = {"scanline", EstimatorKind::kScanline};
 
   std::stringstream stream(list);
   std::string token;
@@ -696,8 +663,8 @@ int main(int argc, char** argv) {
       continue;
     }
     if (key == "--save-all") {
-      options["save-all"] = "1";
-      continue;
+      std::cerr << "Removed option: --save-all (outputs are saved by default; use --no-save to disable)\n";
+      return 2;
     }
     if (key.size() < 3 || key.rfind("--", 0) != 0 || i + 1 >= argc) {
       std::cerr << "Bad argument: " << key << "\n";
@@ -731,16 +698,13 @@ int main(int argc, char** argv) {
 
   std::vector<VariantSpec> variants;
   const std::string variant_list =
-      options.count("variants") != 0
-          ? options["variants"]
-          : "scanline,canny_strict,canny_norm,canny_norm_round,canny_relaxed,hybrid";
+      options.count("variants") != 0 ? options["variants"] : "scanline";
   if (!BuildVariants(variant_list, &variants)) {
     std::cerr << "Bad variant list: " << variant_list << "\n";
     return 2;
   }
 
   const bool save_outputs = options.count("no-save") == 0;
-  const bool save_all = options.count("save-all") != 0;
 
   const fs::path manifest = dataset / "manifest.csv";
   const std::map<std::string, Meta> meta_by_file = ReadManifest(manifest);
@@ -797,7 +761,6 @@ int main(int argc, char** argv) {
     for (const VariantSpec& variant : variants) {
       BinarizeConfig config = base;
       config.estimator = variant.estimator;
-      config.canny_variant = variant.canny;
 
       std::vector<double> total_times;
       std::vector<double> scale_times;
@@ -830,29 +793,21 @@ int main(int argc, char** argv) {
 
       const std::string original_text = DecodeOne(&detector, gray);
       const std::string equalized_text = DecodeOne(&detector, result.equalized);
-      const std::string binary_text = DecodeOne(&detector, result.binary);
       metrics.dec_original = !original_text.empty();
       metrics.dec_equalized = !equalized_text.empty();
-      metrics.dec_binary = !binary_text.empty();
-      metrics.exp_original = original_text == row.meta.expected_text;
-      metrics.exp_equalized = equalized_text == row.meta.expected_text;
-      metrics.exp_binary = binary_text == row.meta.expected_text;
+      metrics.exp_original = !row.meta.expected_text.empty() &&
+                             original_text == row.meta.expected_text;
+      metrics.exp_equalized = !row.meta.expected_text.empty() &&
+                                equalized_text == row.meta.expected_text;
 
       if (save_outputs) {
         const std::string stem = image_path.stem().string();
         const fs::path variant_dir = out_dir / variant.name;
-        const bool save_three = save_all || variant.name == "hybrid";
-        if (save_three) {
-          SaveImage(variant_dir / (stem + "_illumination.png"),
-                    result.illumination);
-          SaveImage(variant_dir / (stem + "_equalized.png"),
-                    result.equalized);
-        }
-        SaveImage(variant_dir / (stem + "_binary.png"), result.binary);
-        if (save_three) {
-          SaveImage(out_dir / "montage" / ("hybrid_" + stem + ".png"),
-                    MakeMontage(result));
-        }
+        SaveImage(variant_dir / (stem + "_illumination.png"),
+                  result.illumination);
+        SaveImage(variant_dir / (stem + "_equalized.png"), result.equalized);
+        SaveImage(out_dir / "montage" / ("scanline_" + stem + ".png"),
+                  MakeMontage(result));
       }
 
       row.variants[variant.name] = metrics;
@@ -874,16 +829,16 @@ int main(int argc, char** argv) {
   WriteMetricsJson(out_dir / "metrics.json", run_id, dataset, variants, rows,
                    summaries);
   WriteReport(out_dir / "report.md", run_id, dataset, variants, rows, summaries,
-              save_outputs, save_all);
+              save_outputs);
   WriteRunMeta(out_dir / "run_meta.json", run_id, dataset, manifest, variants,
-               rows.size(), save_outputs, save_all);
+               rows.size(), save_outputs);
 
   std::cout << "\nSummary (all):\n";
   for (const VariantSpec& variant : variants) {
     const Summary& s = summaries["all"][variant.name];
     std::cout << "  " << variant.name << ": fail=" << s.fail
               << " ambiguous=" << s.ambiguous << " err_mean="
-              << Fixed(MeanOf(s.errors)) << " decode_union=" << s.dec_union
+              << Fixed(MeanOf(s.errors)) << " decode_equalized=" << s.dec_equalized
               << "/" << s.n << "\n";
   }
   std::cout << "Output: " << out_dir.string() << "\n";

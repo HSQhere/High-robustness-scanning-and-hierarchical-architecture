@@ -1,0 +1,5 @@
+# 外部实拍数据：默认不提交 Git。
+# 用 download_dataset.py 重新获取；roi600 由 prepare_rois.py 生成。
+images/
+roi600/
+_cpp/

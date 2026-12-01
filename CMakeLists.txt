@@ -33,7 +33,6 @@ target_include_directories(qrscan_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/c
 
 add_library(qrscan_binarize STATIC
   layers/04_binarize/src/scale_estimator_scanline.cpp
-  layers/04_binarize/src/scale_estimator_canny.cpp
   layers/04_binarize/src/binarizer.cpp
 )
 target_include_directories(qrscan_binarize PUBLIC

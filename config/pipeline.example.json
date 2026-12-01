@@ -1,5 +1,5 @@
 {
-  "api_version": 1,
+  "api_version": 2,
   "capture": {
     "exposure_us": 8000,
     "iso": 200,
@@ -25,27 +25,12 @@
     "enable_perspective_correction": true
   },
   "binarize": {
-    "estimator": "hybrid",
+    "estimator": "scanline",
     "denoise": "none",
-    "mean_filter_factor": 1.0,
-    "close_factor": 3.0,
+    "mean_filter_factor": 2.0,
+    "close_factor": 5.0,
     "scale_constant": 200.0,
-    "adaptive_window_factor": 3.0,
-    "adaptive_c": 0.0,
-    "fallback_to_scanline": true,
     "return_original": true,
-    "return_equalized": true,
-    "return_binary": true,
-    "canny": {
-      "low_threshold": 50,
-      "high_threshold": 150,
-      "close_kernel": 3,
-      "collapse_gap": 1,
-      "ratio_tolerance": 0.2,
-      "fit_error_max": 0.55,
-      "min_support": 2,
-      "min_win": 14
-    },
     "scanline": {
       "median_kernel": 3,
       "scale_min": 1.25,

@@ -1,13 +1,12 @@
 # 03 接口：数据契约、阶段 API 与配置
 
-> 本文是**设计草案**，用于冻结跨模块约定；尚未生成对应头文件。
-> 实现时以 `common/include/qrscan/common/` 为唯一权威，本文随接口变更同步更新。
+> 本文记录当前跨模块约定；以 `common/include/qrscan/common/` 为唯一权威，接口变更时同步更新。
 
 ## 1. 命名空间与版本
 
 ```cpp
 namespace qrscan {
-inline constexpr int kApiVersion = 1;
+inline constexpr int kApiVersion = 2;
 }
 ```
 
@@ -90,13 +89,11 @@ struct RoiImage {
 - 所有 `Quad`/`Rect` 默认在**原始帧坐标**；若阶段输出缩放图，必须同时给 `scale_from_original`。
 - `module_px` 始终相对当前 `RoiImage.bgr` 的像素尺度；缩放后必须重新估计或按比例换算并标注来源。
 
-## 5. 步骤 4：尺度估计与二值化
+## 5. 步骤 4：尺度估计与优化光照均衡
 
 ```cpp
 enum class EstimatorKind {
-  kScanline,   // 多阈值 + 1:1:3:1:1 游程
-  kCanny,      // Canny 双边缘融合 + 9:11:27:11:9 比例
-  kHybrid,     // Canny 优先，低置信度/失败回退 scanline
+  kScanline,   // 多阈值 + 1:1:3:1:1 游程；当前唯一实现
 };
 
 enum class DenoiseKind {
@@ -110,29 +107,32 @@ struct ScaleEstimate {
   Status status = Status::kNotFound;
   EstimatorKind method = EstimatorKind::kScanline;
   double module_px = 0.0;
-  double confidence = 0.0;     // [0, 1]，由支持度、拟合误差、歧义度综合
-  int support = 0;             // 候选/边缘簇支持数
-  double fit_error = 0.0;      // 比例拟合误差
-  bool ambiguous = false;      // 最高分箱支持度不足
+  double confidence = 0.0;
+  int support = 0;
+  int candidates = 0;
+  double fit_error = 0.0;
+  bool ambiguous = false;
   double elapsed_ms = 0.0;
   std::string diagnostics;
 };
 
 struct BinarizeConfig {
-  EstimatorKind estimator = EstimatorKind::kHybrid;
-  DenoiseKind denoise = DenoiseKind::kMedian3;
+  EstimatorKind estimator = EstimatorKind::kScanline;
+  DenoiseKind denoise = DenoiseKind::kNone;
 
-  // 论文复现参数；默认值来自旧实验，不是最终冻结值。
-  double mean_filter_factor = 1.0;    // 均值窗 ≈ factor × module
-  double close_factor = 3.0;          // 闭运算核 ≈ factor × module
+  // 当前冻结默认值；只允许围绕它做小范围微调。
+  double mean_filter_factor = 2.0;    // 均值窗 ≈ factor × module
+  double close_factor = 5.0;          // 闭运算核 ≈ factor × module
   double scale_constant = 200.0;      // equalized = gray / closing × constant
-  double adaptive_window_factor = 3.0;// 自适应窗 ≈ factor × module
-  double adaptive_c = 0.0;            // adaptiveThreshold 的 C
+  bool return_original = true;        // 仅调试展示，不是另一条解码路
 
-  bool fallback_to_scanline = true;   // Canny 失败/歧义时是否回退
-  bool return_original = true;        // 必须保留原图解码路径
-  bool return_equalized = true;
-  bool return_binary = true;
+  // scanline 尺度估计参数；adaptive_c 是内部掩膜参数，不是最终二值化。
+  int scanline_median_kernel = 3;
+  double scanline_scale_min = 1.25;
+  double scanline_scale_max = 100.0;
+  double scanline_fit_error_max = 0.48;
+  double scanline_bin_width_px = 0.5;
+  double scanline_adaptive_c = 3.0;
 };
 
 struct BinarizeQuality {
@@ -140,48 +140,50 @@ struct BinarizeQuality {
   double dark_ratio = 0.0;            // gray <= 5 的比例
   double mean_gray = 0.0;
   double std_gray = 0.0;
-  double illumination_uniformity = 0.0; // 光照图平坦度，定义待实验冻结
+  double illumination_mean = 0.0;
+  double illumination_std = 0.0;
+  double illumination_cv = 0.0;
   double local_contrast = 0.0;
-  double missing_area_ratio = 0.0;    // 估计不可读面积；无掩膜时为 0
+  double sharpness = 0.0;
+  double missing_area_ratio = 0.0;    // 无掩膜时为 0
 };
 
 struct BinarizeResult {
-  Status status = Status::kOk;
-  cv::Mat illumination;   // CV_8UC1，闭运算估计的光照背景
-  cv::Mat equalized;      // CV_8UC1
-  cv::Mat binary;         // CV_8UC1，0/255
+  Status status = Status::kInvalidInput;
+  cv::Mat original;       // 可选调试浅拷贝
+  cv::Mat illumination;   // CV_8UC1
+  cv::Mat equalized;      // CV_8UC1，唯一正式解码输入
   ScaleEstimate scale;
   BinarizeQuality quality;
   double elapsed_ms = 0.0;
+  double denoise_ms = 0.0;
+  double equalize_ms = 0.0;
   std::string diagnostics;
 };
 ```
 
+API 版本为 **2**；`binary`、`binary_ms`、最终 `adaptive_*`、`return_equalized` 和 `return_binary` 已删除。
+
 ### 5.1 阶段接口
 
 ```cpp
-class IScaleEstimator {
+class Binarizer {
  public:
-  virtual ~IScaleEstimator() = default;
-  virtual const char* Name() const = 0;
-  virtual ScaleEstimate Estimate(const cv::Mat& gray) const = 0;
+  BinarizeResult Process(const cv::Mat& gray,
+                         const BinarizeConfig& config) const;
 };
 
-class IBinarizer {
- public:
-  virtual ~IBinarizer() = default;
-  virtual BinarizeResult Process(const cv::Mat& gray,
-                                 const BinarizeConfig& config) const = 0;
-};
+// 供测试与实验直接调用。
+ScaleEstimate EstimateScanline(const cv::Mat& gray, const BinarizeConfig& config);
 ```
 
 实现约定：
 
-- `Process` 不修改输入；所有中间图内部持有。
-- 输入必须是 `CV_8UC1`；非灰度输入返回 `kInvalidInput`，由调用方先转灰度（避免隐式转换导致行为不一致）。
-- 空输入/尺寸过小（例如 `< 32×32`）返回 `kInvalidInput`。
-- `module_px` 非法（`<= 0` 或大于图像边长）返回 `kNotFound`/`kLowConfidence`，不抛异常。
-- 两种估计器都必须可单独实例化；`kHybrid` 只是组合策略，不引入第三种算法。
+- `Process` 不修改输入；输入必须是 `CV_8UC1`，尺寸 `<32×32` 返回 `kInvalidInput`。
+- 只有 scanline，因此不再提供估计器工厂或多态接口。
+- 成功时始终返回非空 `equalized`；没有配置可以清空唯一解码输入。
+- 旧 v1 配置和最终二值化字段必须返回迁移错误。
+
 
 ## 6. 解码
 
@@ -220,7 +222,6 @@ class IDecoder {
 
 ```cpp
 enum class Action {
-  kDecodeOtherRoute,
   kRetryEstimator,
   kBackToGeometry,
   kMultiExposure,
@@ -237,7 +238,7 @@ struct QualityReport {
   double cnn_uncertainty = 0.0;
   double estimated_failure_probability = 0.0;
   std::vector<Action> available_actions;
-  Action recommended = Action::kDecodeOtherRoute;
+  Action recommended = Action::kRetryEstimator;
   std::string reason;
 };
 
@@ -282,7 +283,7 @@ class IPipeline {
 
 ```json
 {
-  "api_version": 1,
+  "api_version": 2,
   "capture": {
     "exposure_us": 8000,
     "iso": 200,
@@ -304,17 +305,16 @@ class IPipeline {
     "enable_perspective_correction": true
   },
   "binarize": {
-    "estimator": "hybrid",
+    "estimator": "scanline",
     "denoise": "none",
-    "mean_filter_factor": 1.0,
-    "close_factor": 3.0,
+    "mean_filter_factor": 2.0,
+    "close_factor": 5.0,
     "scale_constant": 200.0,
-    "adaptive_window_factor": 3.0,
-    "adaptive_c": 0.0,
-    "fallback_to_scanline": true,
     "return_original": true,
-    "return_equalized": true,
-    "return_binary": true
+    "scanline": {
+      "median_kernel": 3,
+      "adaptive_c": 3.0
+    }
   },
   "decode": {
     "primary": "wechat",
@@ -346,7 +346,7 @@ class IPipeline {
 
 ## 11. 待冻结项
 
-- [ ] `BinarizeQuality.illumination_uniformity` 的具体定义与量纲。
+- [ ] `illumination_cv` 的现场阈值与标定方法。
 - [ ] `confidence` 的标定方法（支持度/拟合误差/歧义度的组合权重）。
 - [ ] `Action` 是否还需要 `kReCapture`（与 `kMultiExposure` 区分）。
 - [ ] `PipelineConfig` 的阶段预算字段。

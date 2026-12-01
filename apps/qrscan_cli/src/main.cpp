@@ -1,9 +1,10 @@
-// qrscan_cli：单图运行步骤 4，保存三路结果与 result.json。
+// qrscan_cli：单图运行步骤 4，保存光照均衡结果与 result.json。
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,6 @@ using qrscan::Status;
 using qrscan::binarize::BinarizeConfig;
 using qrscan::binarize::BinarizeResult;
 using qrscan::binarize::Binarizer;
-using qrscan::binarize::CannyVariant;
 using qrscan::binarize::DenoiseKind;
 using qrscan::binarize::EstimatorKind;
 
@@ -29,14 +29,11 @@ void PrintUsage() {
       << "Usage: qrscan_cli --image <path> [--out <dir>] [options]\n"
       << "Options:\n"
       << "  --config <json>          read binarize section from JSON\n"
-      << "  --estimator <name>       scanline | canny | hybrid |\n"
-      << "                           canny_strict | canny_norm | canny_norm_round | canny_relaxed\n"
-      << "  --canny-variant <name>   strict | norm | norm_round | relaxed\n"
+      << "  --estimator <name>       scanline (default; only supported estimator)\n"
       << "  --denoise <name>         none | median3 | bilateral | gaussian\n"
-      << "  --mean-factor <double>   mean filter factor (default 1.0)\n"
-      << "  --close-factor <double>  closing factor (default 3.0)\n"
-      << "  --scale-constant <num>   equalization constant (default 200)\n"
-      << "  --adaptive-c <double>    adaptive threshold C (default 0)\n";
+      << "  --mean-factor <double>   mean filter factor (default 2.0)\n"
+      << "  --close-factor <double>  closing factor (default 5.0)\n"
+      << "  --scale-constant <num>   equalization constant (default 200)\n";
 }
 
 bool ReadImageGray(const std::string& path, cv::Mat* gray, std::string* error) {
@@ -82,7 +79,6 @@ cv::Mat MakeMontage(const BinarizeResult& result) {
   panels.emplace_back("input", ToBgr(result.original));
   panels.emplace_back("illumination", ToBgr(result.illumination));
   panels.emplace_back("equalized", ToBgr(result.equalized));
-  panels.emplace_back("binary", ToBgr(result.binary));
 
   int width = 0;
   int height = 0;
@@ -123,7 +119,6 @@ void WriteResultJson(const std::string& path, const std::string& image_path,
   fs << "height" << gray.rows;
   fs << "}";
   fs << "estimator" << qrscan::binarize::EstimatorKindName(config.estimator);
-  fs << "canny_variant" << qrscan::binarize::CannyVariantName(config.canny_variant);
   fs << "denoise" << qrscan::binarize::DenoiseKindName(config.denoise);
   fs << "scale" << "{";
   fs << "method" << qrscan::binarize::EstimatorKindName(result.scale.method);
@@ -140,7 +135,6 @@ void WriteResultJson(const std::string& path, const std::string& image_path,
   fs << "total" << result.elapsed_ms;
   fs << "denoise" << result.denoise_ms;
   fs << "equalize" << result.equalize_ms;
-  fs << "binary" << result.binary_ms;
   fs << "}";
   fs << "quality" << "{";
   fs << "saturated_ratio" << result.quality.saturated_ratio;
@@ -153,48 +147,15 @@ void WriteResultJson(const std::string& path, const std::string& image_path,
   fs << "local_contrast" << result.quality.local_contrast;
   fs << "sharpness" << result.quality.sharpness;
   fs << "missing_area_ratio" << result.quality.missing_area_ratio;
-  fs << "binary_dark_ratio" << result.quality.binary_dark_ratio;
   fs << "}";
   fs << "diagnostics" << result.diagnostics;
 }
 
 bool SetEstimator(const std::string& value, BinarizeConfig* config) {
-  if (value == "scanline") {
-    config->estimator = EstimatorKind::kScanline;
-  } else if (value == "canny") {
-    config->estimator = EstimatorKind::kCanny;
-  } else if (value == "hybrid") {
-    config->estimator = EstimatorKind::kHybrid;
-  } else if (value == "canny_strict") {
-    config->estimator = EstimatorKind::kCanny;
-    config->canny_variant = CannyVariant::kStrict;
-  } else if (value == "canny_norm") {
-    config->estimator = EstimatorKind::kCanny;
-    config->canny_variant = CannyVariant::kNorm;
-  } else if (value == "canny_norm_round") {
-    config->estimator = EstimatorKind::kCanny;
-    config->canny_variant = CannyVariant::kNormRound;
-  } else if (value == "canny_relaxed") {
-    config->estimator = EstimatorKind::kCanny;
-    config->canny_variant = CannyVariant::kRelaxed;
-  } else {
+  if (value != "scanline") {
     return false;
   }
-  return true;
-}
-
-bool SetCannyVariant(const std::string& value, BinarizeConfig* config) {
-  if (value == "strict") {
-    config->canny_variant = CannyVariant::kStrict;
-  } else if (value == "norm") {
-    config->canny_variant = CannyVariant::kNorm;
-  } else if (value == "norm_round") {
-    config->canny_variant = CannyVariant::kNormRound;
-  } else if (value == "relaxed") {
-    config->canny_variant = CannyVariant::kRelaxed;
-  } else {
-    return false;
-  }
+  config->estimator = EstimatorKind::kScanline;
   return true;
 }
 
@@ -216,6 +177,9 @@ bool SetDenoise(const std::string& value, BinarizeConfig* config) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  const std::set<std::string> allowed = {
+      "image", "out", "config", "estimator", "denoise", "mean-factor",
+      "close-factor", "scale-constant"};
   std::map<std::string, std::string> options;
   for (int i = 1; i < argc; ++i) {
     const std::string key = argv[i];
@@ -228,11 +192,17 @@ int main(int argc, char** argv) {
       PrintUsage();
       return 2;
     }
+    const std::string name = key.substr(2);
+    if (allowed.count(name) == 0) {
+      std::cerr << "Unknown or removed option: " << key << "\n";
+      PrintUsage();
+      return 2;
+    }
     if (i + 1 >= argc) {
       std::cerr << "Missing value for " << key << "\n";
       return 2;
     }
-    options[key.substr(2)] = argv[++i];
+    options[name] = argv[++i];
   }
 
   const auto image_it = options.find("image");
@@ -253,12 +223,8 @@ int main(int argc, char** argv) {
 
   if (options.count("estimator") != 0 &&
       !SetEstimator(options["estimator"], &config)) {
-    std::cerr << "Unknown estimator: " << options["estimator"] << "\n";
-    return 2;
-  }
-  if (options.count("canny-variant") != 0 &&
-      !SetCannyVariant(options["canny-variant"], &config)) {
-    std::cerr << "Unknown canny variant: " << options["canny-variant"] << "\n";
+    std::cerr << "Unknown estimator: " << options["estimator"]
+              << " (only scanline is supported)\n";
     return 2;
   }
   if (options.count("denoise") != 0 &&
@@ -275,9 +241,6 @@ int main(int argc, char** argv) {
     }
     if (options.count("scale-constant") != 0) {
       config.scale_constant = std::stod(options["scale-constant"]);
-    }
-    if (options.count("adaptive-c") != 0) {
-      config.adaptive_c = std::stod(options["adaptive-c"]);
     }
   } catch (const std::exception& exception) {
     std::cerr << "Bad numeric option: " << exception.what() << "\n";
@@ -309,9 +272,6 @@ int main(int argc, char** argv) {
   }
   if (!result.equalized.empty()) {
     cv::imwrite((out_dir / "equalized.png").string(), result.equalized);
-  }
-  if (!result.binary.empty()) {
-    cv::imwrite((out_dir / "binary.png").string(), result.binary);
   }
   cv::imwrite((out_dir / "montage.png").string(), MakeMontage(result));
   WriteResultJson((out_dir / "result.json").string(), image_it->second, gray,
