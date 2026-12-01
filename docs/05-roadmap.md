@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **M0 架构与骨架** | 目录、接口草案、流程/实验/路线图文档、步骤 4 数据冒烟集 | 本仓库文档与目录 | **已完成** |
 | **M1 步骤 4 C++ 重构** | 公共类型 + `04_binarize` 实现 + CLI + 单元测试 | 可编译的 `libqrscan_binarize`、`qrscan_cli`、测试 | **已完成** |
-| **M2 步骤 4 实验** | 扫描线 vs Canny、去噪消融、三路必要性、53 张输出 | `experiments/results/step4_baseline/` 报告 | **已完成（Python 黄金对照/真实 ROI 待补）** |
+| **M2 步骤 4 实验** | 光照均衡、二值化对照、WeChat 主验证 | `experiments/README.md` 与 `experiments/results/current/` | **已完成（真实 8MP ROI/Jetson 待补）** |
 | **M3 流水线骨架** | `08_pipeline` 状态机 + mock 阶段 + 与 `03_restore`/`05_decode` 接口联调 | 可跑通单帧静态流程 | 待开始 |
 | **M4 视觉前端** | ROI 检测（YOLOv8n/QRDet）、几何重映射、超分评估 | 真实 ROI 上的端到端数据 | 待开始 |
 | **M5 恢复与决策** | 质量判别器、代价函数、多重曝光、CNN 修补 | 失败分支的可解释策略 | 待开始 |
@@ -21,36 +21,35 @@
 - [x] `common/include/qrscan/common/types.hpp`：`Status`、`Frame`、`Quad`、`RoiImage`。
 - [x] `common/include/qrscan/common/binarize_types.hpp`：`EstimatorKind`、`ScaleEstimate`、`BinarizeConfig`、`BinarizeResult`。
 - [x] JSON 读取：`LoadBinarizeConfig()` 使用 OpenCV FileStorage（未单列 `common/src/config.cpp`）。
-- [x] 约定 `api_version=1`；之后改字段必须升版本。
+- [x] 当前 `api_version=2`：步骤 4 删除最终二值化输出；之后改字段必须升版本。
 
 ### M1.2 步骤 4 C++ 实现
 
-- [x] 拆分函数：`ApplyDenoise`、`EstimateScanline`、`EstimateCanny`、`EqualizeIllumination`、`AdaptiveBinarize`。
-- [x] `IScaleEstimator` 及 `ScanlineEstimator`/`CannyEstimator`/`HybridEstimator` + 工厂。
-- [x] `Binarizer::Process` 输出 illumination/equalized/binary + 质量指标。
+- [x] `ApplyDenoise`、`EstimateScanline`、`EqualizeIllumination`；删除最终 `AdaptiveBinarize`。
+- [x] 只有 scanline，因此移除估计器多态工厂和堆分配，直接调用自由函数。
+- [x] `Binarizer::Process` 输出 illumination/equalized + 质量指标；equalized 是唯一正式解码输入。
 - [x] 所有参数来自 `BinarizeConfig`，代码里不写第二套默认值。
-- [x] 失败路径：空图、非灰度、尺寸过小、尺度失败、窗口越界。
+- [x] 失败路径：空图、非灰度、尺寸过小、尺度失败。
 
 ### M1.3 CLI 与测试
 
-- [x] `qrscan_cli --image <path> --estimator scanline|canny|hybrid --out <dir>`：保存三路图 + `result.json`。
-- [x] 单元测试：奇数核、窗口夹取、比例筛选、分箱、hybrid 回退、确定性。
+- [x] `qrscan_cli --image <path> --estimator scanline --out <dir>`：保存光照/均衡图、三栏 montage + v2 `result.json`。
+- [x] 单元测试：默认 2/5/200、均衡/光照确定性、强模糊尺度、53 张 smoke、旧配置迁移。
+- [x] 2026-11-24：移除 Canny/hybrid，只保留 scanline。
 - [ ] 黄金测试：Python 参考输出与 C++ 输出逐像素/容差比较。
 - [ ] 性能测试：1MP、8MP ROI 的 p50/p95（280×280 已有数据）。
 
 ### M2 实验
 
 - [x] 复现 40 张光照 + 11 基础 + 2 透视（53 张唯一图）。
-- [x] `hybrid` 双估计一致性门控；`blur_1`/`rot_45` 正确回退扫描线。
-- [x] 去噪消融：none / median3 / bilateral / gaussian。
-- [x] 三路失败集合分析。
-- [x] 输出 `report.md` + `metrics.json` + `per_image.csv` + 逐图三路/二值图。
-- [ ] 均值窗/闭运算核/缩放常数/自适应 C 的完整消融。
+- [x] 历史：Canny/hybrid、去噪消融、三路失败集合分析。
+- [x] 输出 `report.md` + `metrics.json` + `per_image.csv`；当前只保留正式对照与 equalized 单路指标。
+- [ ] 均值窗 2 附近/闭运算核 5 附近的小范围微调，以及 scale/去噪对照；不再做 adaptive C。
 - [ ] 真实 ROI 抽查（待现场采集）。
 
 ### M3 流水线
 
-- [ ] `08_pipeline` 状态机：采集 → ROI → 几何 → 修补 → 二值化 → 解码 → 校验 → 判别。
+- [ ] `08_pipeline` 状态机：采集 → ROI → 几何 → 修补 → 优化均衡 → 解码 → 校验 → 判别。
 - [ ] Mock 阶段：固定 ROI、恒等几何、恒等修补、假解码，用于先跑通编排。
 - [ ] 超时/预算/回退日志。
 - [ ] 与 `05_decode` 约定任务码校验注入点。
@@ -78,18 +77,17 @@
 
 **功能**
 
-- [ ] 支持 `scanline`、`canny`、`hybrid` 三种模式，配置可切换，结果可复现。
-- [ ] 输出 illumination / equalized / binary 三路；原图路径始终保留。
+- [x] 仅支持 `scanline`（Canny/hybrid 已移除），配置固定，结果可复现。
+- [ ] 输出 illumination / equalized；original 仅作调试，不构成生产解码路径。
 - [ ] 输出 `module_px`、置信度、支持度、拟合误差、歧义标志、耗时。
-- [ ] 输出 `saturation_ratio`、`dark_ratio`、`local_contrast` 等质量指标。
+- [ ] 输出 `saturated_ratio`、`dark_ratio`、`local_contrast` 等质量指标。
 - [ ] 失败时返回明确 `Status`，不抛异常、不返回全黑图冒充成功。
 
 **质量**
 
-- [ ] 40 张光照集：模块估计失败 0（hybrid 模式），三路 union 不低于旧基线 40/40。
-- [ ] 11 个基础条件：模块估计失败 0，union 不低于旧基线 11/11。
-- [ ] `blur_1` 不得被 Canny “自信地错”直接采纳；必须触发回退或低置信度。
-- [ ] 二值图与 Python 参考的不一致像素 ≤0.1%，差异可解释。
+- [ ] 40 张光照集与 11 个基础条件：scanline 模块估计失败 0；分别报告 equalized 单路正确率，不再用 union。
+- [ ] `blur_1` 由 scanline 正确估计，不依赖已移除的 Canny 回退。
+- [ ] illumination/equalized 与 Python 参考逐像素一致或差异 ≤1。
 - [ ] 同一输入 + 同一配置，多次运行逐像素一致。
 
 **性能（暂定，待 Jetson 实测后冻结）**
@@ -110,10 +108,10 @@
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
-| Canny 在模糊图上“自信地错” | 二值化窗口错误，解码失败 | hybrid：支持度/窗口/ROI 尺度一致性门控 + 扫描线回退 |
+| 尺度估计在模糊/透视上“自信地错” | 均衡核尺度错误，解码失败 | 记录支持度、拟合误差和歧义；转几何处理或重试，不新增二值化路线 |
 | 扫描线 Python 慢 | 旧实验 100+ ms | C++ 重写、减少多阈值视图、按行/列并行；以 C++ 实测为准 |
 | 透视下尺度估计不可靠 | 窗口错误 | 不靠估计器解决透视；先做 ROI/透视校正 |
-| 局部饱和高光不可逆 | 任何二值化都救不回 | 输出 `saturation_ratio`；触发多重曝光，不承诺修补 |
+| 局部饱和高光不可逆 | 任何二值化都救不回 | 输出 `saturated_ratio`；触发多重曝光，不承诺修补 |
 | CNN 修补生成错误模块 | 错误接受，比赛风险高 | 不确定性 + 任务码校验 + 第二帧独立确认；默认不启用 |
 | 数据集许可/体积 | 无法入库/仓库膨胀 | 小样本入库、完整集外置、LFS/发布包、保留 PROVENANCE |
 | 接口漂移 | 并行开发冲突 | `common` 先冻结、`api_version`、PR 影响面说明 |
@@ -133,8 +131,7 @@
 
 ## 7. 下一步（本次会话之后）
 
-1. 评审本架构与接口草案，确认目录名、命名空间、配置格式。
-2. 冻结 `common` 最小类型集（不追求一次完整）。
-3. 把旧 Python 参考实现逐函数移植到 `layers/04_binarize/src/`。
-4. 先跑通单图 CLI，再做 53 张批量实验。
-5. 用 C++ 结果复现旧表；差异逐项解释后再谈优化。
+1. 在真实 8MP ROI 上验证 v2 单路优化均衡，并接入目标 WeChat 解码回归。
+2. 用同一来源隔离协议比较 mean2/close5 邻域，只有稳定收益才调整默认值。
+3. 在 Jetson 上测 Process 与解码 p50/p95，确认单路化的实际收益。
+4. 对饱和、严重光照和透视失败优先改进上游采集/几何，而不是恢复二值化路线。

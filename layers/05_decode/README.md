@@ -2,7 +2,7 @@
 
 ## 职责
 
-- 对步骤 4 的三路图像（原图 / 均衡图 / 二值图）执行解码。
+- 对步骤 4 的单张 `equalized` 优化均衡灰度图执行解码；生产不再有原图/二值图回退。
 - 主后端 WeChat QR；备选 ZXing / Quirc；后端不可用时明确报告。
 - 对相邻 3 帧做一致性校验；文本非空不等于任务码合法，必须注入任务码校验器。
 - 输出 `DecodeResult`，包括文本、后端、置信度、帧号、耗时、失败原因。
@@ -11,7 +11,7 @@
 
 | 输入 | 输出 |
 |---|---|
-| 三路 `cv::Mat` | `DecodeResult`（每路/每后端） |
+| 单张均衡 `cv::Mat` | `DecodeResult`（每后端） |
 | 相邻 3 帧 | 接受/歧义/重试建议 |
 | `ITaskCodeValidator` | 合法任务码或 `kInvalidTaskCode` |
 
@@ -42,7 +42,7 @@ class ITaskCodeValidator {
 
 ## 数据与实验
 
-- `data/input/`：三路图像冒烟样本。
+- `data/input/`：优化均衡灰度图冒烟样本。
 - `data/output/`：解码结果 JSON、失败帧可视化（默认不入 Git）。
 - 实验：WeChat vs ZXing vs Quirc（成功率、p50/p95、失败集合）、三帧收益、文本非空但非法任务码的比例、后端不可用降级。
 

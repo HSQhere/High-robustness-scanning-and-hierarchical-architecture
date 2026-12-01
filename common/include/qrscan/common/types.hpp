@@ -9,7 +9,7 @@
 
 namespace qrscan {
 
-inline constexpr int kApiVersion = 1;
+inline constexpr int kApiVersion = 2;
 
 enum class Status {
   kOk = 0,

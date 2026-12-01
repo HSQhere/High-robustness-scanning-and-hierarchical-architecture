@@ -1,0 +1,6 @@
+file,expected_text,size3,label
+type1_a.png,http://www.gpnu.edu.cn/index.htm,57.4,Type I 局部强光（编码区）
+type2_a.png,http://www.gpnu.edu.cn/index.htm,56.0,Type II 局部强光（定位图案）
+type3_a.png,http://www.gpnu.edu.cn/index.htm,59.3,Type III 强光+弱光混合
+type4_a.png,http://www.gpnu.edu.cn/index.htm,58.7,Type IV 全局弱光
+type5_a.png,http://www.gpnu.edu.cn/index.htm,58.7,Type V 全局强光

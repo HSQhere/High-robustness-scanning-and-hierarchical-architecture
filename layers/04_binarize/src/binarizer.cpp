@@ -1,4 +1,4 @@
-// 步骤 4 门面：去噪 → 尺度估计 → 光照均衡 → 自适应二值化 → 质量指标。
+// 步骤 4 门面：去噪 → 尺度估计 → 优化光照均衡 → 质量指标。
 #include "qrscan/binarize/binarizer.hpp"
 
 #include <algorithm>
@@ -17,24 +17,6 @@ const char* EstimatorKindName(EstimatorKind kind) {
   switch (kind) {
     case EstimatorKind::kScanline:
       return "scanline";
-    case EstimatorKind::kCanny:
-      return "canny";
-    case EstimatorKind::kHybrid:
-      return "hybrid";
-  }
-  return "unknown";
-}
-
-const char* CannyVariantName(CannyVariant variant) {
-  switch (variant) {
-    case CannyVariant::kStrict:
-      return "strict";
-    case CannyVariant::kNorm:
-      return "norm";
-    case CannyVariant::kNormRound:
-      return "norm_round";
-    case CannyVariant::kRelaxed:
-      return "relaxed";
   }
   return "unknown";
 }
@@ -80,8 +62,7 @@ cv::Mat ApplyDenoise(const cv::Mat& gray, DenoiseKind kind) {
 }
 
 void ComputeQuality(const cv::Mat& gray, const cv::Mat& illumination,
-                    const cv::Mat& equalized, const cv::Mat& binary,
-                    BinarizeQuality* quality) {
+                    const cv::Mat& equalized, BinarizeQuality* quality) {
   const double total = static_cast<double>(gray.total());
   if (total <= 0.0) {
     return;
@@ -110,11 +91,6 @@ void ComputeQuality(const cv::Mat& gray, const cv::Mat& illumination,
     cv::meanStdDev(equalized, mean, stddev);
     quality->local_contrast = stddev[0];
   }
-  if (!binary.empty()) {
-    cv::compare(binary, 0, mask, cv::CMP_EQ);
-    quality->binary_dark_ratio = cv::countNonZero(mask) / total;
-  }
-
   cv::Mat laplacian;
   cv::Laplacian(gray, laplacian, CV_64F);
   cv::meanStdDev(laplacian, mean, stddev);
@@ -147,131 +123,53 @@ void EqualizeIllumination(const cv::Mat& gray, double module_px,
   equalized_f.convertTo(*equalized, CV_8U);
 }
 
-void AdaptiveBinarize(const cv::Mat& equalized, double module_px,
-                      const BinarizeConfig& config, cv::Mat* binary) {
-  int window = detail::OddAtLeast(
-      config.adaptive_window_factor * module_px, 3);
-  const int min_side = std::min(equalized.rows, equalized.cols);
-  if (window >= min_side) {
-    window = min_side - 1;
+bool ValidateConfig(const BinarizeConfig& config, std::string* error) {
+  const auto positive_finite = [](double value) {
+    return std::isfinite(value) && value > 0.0;
+  };
+  if (!positive_finite(config.mean_filter_factor) ||
+      !positive_finite(config.close_factor) ||
+      !positive_finite(config.scale_constant)) {
+    if (error) {
+      *error = "mean_filter_factor, close_factor and scale_constant must be "
+               "finite and positive";
+    }
+    return false;
   }
-  if (window % 2 == 0) {
-    --window;
+  if (!positive_finite(config.scanline_scale_min) ||
+      !positive_finite(config.scanline_scale_max) ||
+      config.scanline_scale_max < config.scanline_scale_min ||
+      !positive_finite(config.scanline_fit_error_max) ||
+      !positive_finite(config.scanline_bin_width_px) ||
+      !std::isfinite(config.scanline_adaptive_c)) {
+    if (error) {
+      *error = "invalid scanline numeric configuration";
+    }
+    return false;
   }
-  window = std::max(3, window);
-  cv::adaptiveThreshold(equalized, *binary, 255,
-                        cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY,
-                        window, config.adaptive_c);
+  if (config.scanline_median_kernel < 3 ||
+      config.scanline_median_kernel % 2 == 0) {
+    if (error) {
+      *error = "scanline median kernel must be odd and at least 3";
+    }
+    return false;
+  }
+  return true;
 }
 
 }  // namespace
-
-const char* ScanlineEstimator::Name() const {
-  return "scanline";
-}
-
-ScaleEstimate ScanlineEstimator::Estimate(const cv::Mat& gray,
-                                          const BinarizeConfig& config) const {
-  return EstimateScanline(gray, config);
-}
-
-const char* CannyEstimator::Name() const {
-  return "canny";
-}
-
-ScaleEstimate CannyEstimator::Estimate(const cv::Mat& gray,
-                                       const BinarizeConfig& config) const {
-  return EstimateCanny(gray, config, config.canny_variant);
-}
-
-const char* HybridEstimator::Name() const {
-  return "hybrid";
-}
-
-ScaleEstimate HybridEstimator::Estimate(const cv::Mat& gray,
-                                        const BinarizeConfig& config) const {
-  return EstimateHybrid(gray, config);
-}
-
-std::unique_ptr<IScaleEstimator> CreateScaleEstimator(EstimatorKind kind) {
-  switch (kind) {
-    case EstimatorKind::kScanline:
-      return std::make_unique<ScanlineEstimator>();
-    case EstimatorKind::kCanny:
-      return std::make_unique<CannyEstimator>();
-    case EstimatorKind::kHybrid:
-      return std::make_unique<HybridEstimator>();
-  }
-  return nullptr;
-}
-
-ScaleEstimate EstimateHybrid(const cv::Mat& gray,
-                             const BinarizeConfig& config) {
-  // fallback_to_scanline=false 时退化为“只用 Canny”的轻量模式。
-  if (!config.fallback_to_scanline) {
-    ScaleEstimate result = EstimateCanny(gray, config, config.canny_variant);
-    result.method = EstimatorKind::kHybrid;
-    result.diagnostics =
-        "hybrid: canny only (fallback_to_scanline=false); " + result.diagnostics;
-    return result;
-  }
-
-  // 双估计 + 一致性门控：
-  //   - 两者都有效且相对差异 <= 20%：优先 Canny（通常更稳、更快）；
-  //   - 两者都有效但分歧大：以扫描线为准（旧实验里 Canny 在强模糊上会
-  //     “自信地错”，扫描线在 blur_1 上仍正确）；
-  //   - 只有一路有效：用有效的一路；
-  //   - 都失败：返回 kNotFound。
-  const ScaleEstimate canny = EstimateCanny(gray, config, config.canny_variant);
-  const ScaleEstimate scanline = EstimateScanline(gray, config);
-
-  const bool canny_ok = canny.status == Status::kOk && canny.module_px > 0.0;
-  const bool scanline_ok =
-      scanline.status == Status::kOk && scanline.module_px > 0.0;
-
-  ScaleEstimate result;
-  result.method = EstimatorKind::kHybrid;
-  result.elapsed_ms = canny.elapsed_ms + scanline.elapsed_ms;
-
-  if (canny_ok && scanline_ok) {
-    const double denominator =
-        std::max(1e-9, std::max(canny.module_px, scanline.module_px));
-    const double relative_difference =
-        std::abs(canny.module_px - scanline.module_px) / denominator;
-    if (relative_difference <= 0.20) {
-      result = canny;
-      result.diagnostics = "hybrid: canny accepted; agree with scanline; " +
-                           canny.diagnostics;
-    } else {
-      result = scanline;
-      result.diagnostics = "hybrid: scanline accepted (disagree with canny " +
-                           std::to_string(relative_difference) + "); " +
-                           scanline.diagnostics;
-    }
-  } else if (canny_ok) {
-    result = canny;
-    result.diagnostics =
-        "hybrid: canny only; scanline=" + scanline.diagnostics;
-  } else if (scanline_ok) {
-    result = scanline;
-    result.diagnostics =
-        "hybrid: scanline only; canny=" + canny.diagnostics;
-  } else {
-    result.status = Status::kNotFound;
-    result.diagnostics = "hybrid: both failed; canny=" + canny.diagnostics +
-                         "; scanline=" + scanline.diagnostics;
-    result.elapsed_ms = canny.elapsed_ms + scanline.elapsed_ms;
-    return result;
-  }
-  result.method = EstimatorKind::kHybrid;
-  result.elapsed_ms = canny.elapsed_ms + scanline.elapsed_ms;
-  return result;
-}
 
 BinarizeResult Binarizer::Process(const cv::Mat& gray,
                                   const BinarizeConfig& config) const {
   const auto start = std::chrono::steady_clock::now();
   BinarizeResult result;
+  try {
+    std::string config_error;
+    if (!ValidateConfig(config, &config_error)) {
+      result.status = Status::kInvalidInput;
+      result.diagnostics = "binarize: " + config_error;
+      return result;
+    }
 
   if (!detail::IsGray8(gray)) {
     result.status = Status::kInvalidInput;
@@ -291,13 +189,7 @@ BinarizeResult Binarizer::Process(const cv::Mat& gray,
   result.denoise_ms = MillisecondsSince(t_denoise);
 
   const auto t_scale = std::chrono::steady_clock::now();
-  const auto estimator = CreateScaleEstimator(config.estimator);
-  if (estimator) {
-    result.scale = estimator->Estimate(prepared, config);
-  } else {
-    result.scale.status = Status::kInternalError;
-    result.scale.diagnostics = "binarize: unknown estimator";
-  }
+  result.scale = EstimateScanline(prepared, config);
   result.scale.elapsed_ms = MillisecondsSince(t_scale);
 
   if (result.scale.status != Status::kOk || result.scale.module_px <= 0.0) {
@@ -312,20 +204,7 @@ BinarizeResult Binarizer::Process(const cv::Mat& gray,
                        &result.illumination, &result.equalized);
   result.equalize_ms = MillisecondsSince(t_equalize);
 
-  const auto t_binary = std::chrono::steady_clock::now();
-  AdaptiveBinarize(result.equalized, result.scale.module_px, config,
-                   &result.binary);
-  result.binary_ms = MillisecondsSince(t_binary);
-
-  if (!config.return_equalized) {
-    result.equalized.release();
-  }
-  if (!config.return_binary) {
-    result.binary.release();
-  }
-
-  ComputeQuality(gray, result.illumination, result.equalized, result.binary,
-                 &result.quality);
+  ComputeQuality(gray, result.illumination, result.equalized, &result.quality);
   result.status = Status::kOk;
   result.diagnostics = "estimator=" +
                        std::string(EstimatorKindName(result.scale.method)) +
@@ -333,6 +212,17 @@ BinarizeResult Binarizer::Process(const cv::Mat& gray,
                        " confidence=" + std::to_string(result.scale.confidence);
   result.elapsed_ms = MillisecondsSince(start);
   return result;
+  } catch (const cv::Exception& exception) {
+    result.status = Status::kInternalError;
+    result.diagnostics = std::string("binarize: OpenCV exception: ") + exception.what();
+    result.elapsed_ms = MillisecondsSince(start);
+    return result;
+  } catch (const std::exception& exception) {
+    result.status = Status::kInternalError;
+    result.diagnostics = std::string("binarize: exception: ") + exception.what();
+    result.elapsed_ms = MillisecondsSince(start);
+    return result;
+  }
 }
 
 bool LoadBinarizeConfig(const std::string& path, BinarizeConfig* config,
@@ -351,6 +241,18 @@ bool LoadBinarizeConfig(const std::string& path, BinarizeConfig* config,
       }
       return false;
     }
+    const cv::FileNode version_node = fs.root()["api_version"];
+    if (!version_node.isNone()) {
+      int version = 0;
+      version_node >> version;
+      if (version != qrscan::kApiVersion) {
+        if (error) {
+          *error = "unsupported api_version; upgrade the config to v2";
+        }
+        return false;
+      }
+    }
+
     cv::FileNode node = fs["binarize"];
     if (node.isNone()) {
       node = fs.root();
@@ -360,6 +262,17 @@ bool LoadBinarizeConfig(const std::string& path, BinarizeConfig* config,
         *error = "config has no binarize section";
       }
       return false;
+    }
+
+    for (const char* key : {"adaptive_window_factor", "adaptive_c",
+                            "return_equalized", "return_binary"}) {
+      if (!node[key].isNone()) {
+        if (error) {
+          *error = std::string("removed v1 field '") + key +
+                   "': step 4 now returns only optimized equalized gray";
+        }
+        return false;
+      }
     }
 
     auto read_string = [&](const cv::FileNode& parent, const char* key,
@@ -395,25 +308,13 @@ bool LoadBinarizeConfig(const std::string& path, BinarizeConfig* config,
 
     std::string estimator;
     read_string(node, "estimator", &estimator);
-    if (estimator == "scanline") {
-      config->estimator = EstimatorKind::kScanline;
-    } else if (estimator == "canny") {
-      config->estimator = EstimatorKind::kCanny;
-    } else if (estimator == "hybrid") {
-      config->estimator = EstimatorKind::kHybrid;
+    if (!estimator.empty() && estimator != "scanline") {
+      if (error) {
+        *error = "unsupported estimator: " + estimator;
+      }
+      return false;
     }
-
-    std::string canny_variant;
-    read_string(node, "canny_variant", &canny_variant);
-    if (canny_variant == "strict") {
-      config->canny_variant = CannyVariant::kStrict;
-    } else if (canny_variant == "norm") {
-      config->canny_variant = CannyVariant::kNorm;
-    } else if (canny_variant == "norm_round") {
-      config->canny_variant = CannyVariant::kNormRound;
-    } else if (canny_variant == "relaxed") {
-      config->canny_variant = CannyVariant::kRelaxed;
-    }
+    config->estimator = EstimatorKind::kScanline;
 
     std::string denoise;
     read_string(node, "denoise", &denoise);
@@ -425,29 +326,17 @@ bool LoadBinarizeConfig(const std::string& path, BinarizeConfig* config,
       config->denoise = DenoiseKind::kBilateral;
     } else if (denoise == "gaussian") {
       config->denoise = DenoiseKind::kGaussian;
+    } else if (!denoise.empty()) {
+      if (error) {
+        *error = "unsupported denoise: " + denoise;
+      }
+      return false;
     }
 
     read_double(node, "mean_filter_factor", &config->mean_filter_factor);
     read_double(node, "close_factor", &config->close_factor);
     read_double(node, "scale_constant", &config->scale_constant);
-    read_double(node, "adaptive_window_factor",
-                &config->adaptive_window_factor);
-    read_double(node, "adaptive_c", &config->adaptive_c);
-    read_bool(node, "fallback_to_scanline", &config->fallback_to_scanline);
     read_bool(node, "return_original", &config->return_original);
-    read_bool(node, "return_equalized", &config->return_equalized);
-    read_bool(node, "return_binary", &config->return_binary);
-
-    const cv::FileNode canny_node = node["canny"];
-    if (!canny_node.isNone()) {
-      read_int(canny_node, "low_threshold", &config->canny_low_threshold);
-      read_int(canny_node, "high_threshold", &config->canny_high_threshold);
-      read_int(canny_node, "close_kernel", &config->canny_close_kernel);
-      read_int(canny_node, "collapse_gap", &config->canny_collapse_gap);
-      read_double(canny_node, "ratio_tolerance",
-                  &config->canny_ratio_tolerance);
-      read_double(canny_node, "fit_error_max", &config->canny_fit_error_max);
-    }
 
     const cv::FileNode scanline_node = node["scanline"];
     if (!scanline_node.isNone()) {
@@ -462,7 +351,7 @@ bool LoadBinarizeConfig(const std::string& path, BinarizeConfig* config,
       read_double(scanline_node, "adaptive_c",
                   &config->scanline_adaptive_c);
     }
-    return true;
+    return ValidateConfig(*config, error);
   } catch (const cv::Exception& exception) {
     if (error) {
       *error = exception.what();

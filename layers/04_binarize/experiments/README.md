@@ -1,115 +1,87 @@
-# 步骤 4 实验：扫描线 vs Canny 与消融
+# 步骤 4：优化均衡单路（Paper 2 仅作历史对照）
 
-## 目的
+## 结论
 
-在把步骤 4 接入流水线之前，用同一批数据回答：
+**当前生产只采用一条路径**：`mean=2×module、close=5×module、scale=200` 的动态光照均衡，输出灰度图直接送 WeChat，**不经过二值化，也不设置 Paper 2 生产备用**。
 
-1. 扫描线与 Canny 双边缘融合，哪个估计器更稳、更快？
-2. Canny 的“字面相邻比例”和“归一化比例向量”两种读法，差异多大？
-3. 混合（hybrid）回退是否真的能消除 Canny 的“自信地错”？
-4. 去噪、均值窗、闭运算核、自适应 C 各自贡献多少？
-5. 原图 / 均衡图 / 二值图三路是否都必须保留？
-6. C++ 实现与 Python 参考是否逐像素一致？
+Paper 2 `Sauvola 2×Size、k=0.2、R=128、3×3 opening` 及其两路覆盖只保留作历史实验对照。Niblack 和 Paper 1 二值化不再作为当前方案。
 
-## 目录
+## 二值化与仅均衡的差距
 
-```text
-experiments/
-├── README.md                 # 本文件
-├── configs/                  # 实验配置（JSON）
-│   ├── estimator_compare.json
-│   ├── ablation.json
-│   └── golden_compare.json
-└── results/                  # 可提交的小结果
-    └── <run_id>/
-        ├── run_meta.json
-        ├── metrics.json
-        ├── per_image.csv
-        └── report.md
-```
+所有方法使用同一输入、OpenCV 5 内建 WeChat ONNX 模型，并要求去首尾空白后的解码文本与真值一致。所有路径都在实际退化输入上估计 Size。
 
-`data/output/` 只放可视化中间图，默认不入 Git；`experiments/results/` 只放 JSON/CSV/Markdown。
+主验证集为：18 张排除调参来源的 real、5 张 Paper 1 输入图、324 张按来源 ROI 隔离的 held-out synthetic。
 
-## 数据
+| 路径 | real | Paper 1 图 | held-out synthetic | synthetic 正确率 |
+|---|---:|---:|---:|---:|
+| 原图 | 18/18 | 5/5 | 168/324 | 51.9% |
+| 默认均衡 mean1/close3/s200 | 18/18 | 5/5 | 219/324 | 67.6% |
+| **优化均衡 mean2/close5/s200** | **18/18** | **5/5** | **222/324** | **68.5%** |
+| Paper 1 最佳调参二值化 | 18/18 | 4/5 | 130/324 | 40.1% |
+| Paper 2 2×Size（历史对照） | **18/18** | **5/5** | **213/324** | **65.7%** |
+| **优化均衡或 Paper 2** | **18/18** | **5/5** | **231/324** | **71.3%** |
 
-- 主实验：`../data/input/qr_samples/`（53 张唯一图，随仓库提交）。
-- 清单：`../data/input/qr_samples/manifest.csv`（类别、划分、真值、期望文本）。
-- 真值：光照 8.0 px；`clean_320=12.8`、`clean_200=8.0`、`far_120=4.8`、`far_80=3.2`、`dim/blur=9.6`；旋转按扫描线投影 `9.6/cos(θ)`；透视无精确真值。
+相对原图，优化均衡在主验证中救回 61 张、损失 7 张，净增 54；Paper 2 历史单臂救回 55 张、损失 10 张，净增 45。两路合并比仅优化均衡再多覆盖 9 张，这是不采用生产备用的已知覆盖率代价。
 
-## 变体
+“优化均衡或 Paper 2”是从同图单臂结果计算的历史覆盖并集；离线 `run.py` 保留该早停组合用于复核。生产当前只执行优化均衡单路，不调用 Paper 2。
 
-| 变体 | 说明 |
-|---|---|
-| `scanline` | 多阈值 + 1:1:3:1:1 游程 |
-| `canny_strict` | 字面相邻比例 + 拟合误差 |
-| `canny_norm` | 归一化比例向量（尺度无关） |
-| `canny_norm_round` | `canny_norm` + 整数取整 |
-| `canny_relaxed` | 放宽比例/拟合容差 |
-| `hybrid` | 同时运行 `canny_norm` 与 `scanline`；相对差 ≤20% 时优先 Canny，分歧大时以 scanline 为准 |
+暗区 `gray≤80` 的 p95−p5 中位数：
 
-## 运行（待实现）
+| 数据集 | 原图 | 默认均衡 | 优化均衡 |
+|---|---:|---:|---:|
+| real | 50 | 86 | **92** |
+| synthetic | 53 | 121 | **125** |
+| Paper 1 图 | 51 | 178 | **202** |
+
+这说明均衡能扩大暗区动态范围，但不保证每张图都能解码；已经饱和的高亮区域无法靠均衡或二值化恢复。
+
+## 图片证据
+
+绿框表示 WeChat 正确解码，红框表示失败。图片只保留原图、默认均衡、优化均衡、Paper 1 最佳调参和 Paper 2 历史对照五列。
+
+![五路对比](results/current/comparison.png)
+
+![暗区均衡](results/current/dark_equalization.png)
+
+## 保留的数据
+
+`results/current/` 仅保留主验证数据：
+
+- `per_image.csv`：347 张主验证输入 × 五个必要对照臂，共 1735 行。
+- `by_condition_validation.csv`：synthetic 按光照类型和严重度汇总。
+- `metrics.json`：正确率、配对变化和两路覆盖。
+- `run_meta.json`：模型身份、环境、来源 ROI 划分及冻结参数。
+- 上述两张 PNG。
+
+原始输入位于 `data/`：22 个 600×600 实拍 ROI、5 张 Paper 1 输入图及其 manifest。原始实拍 JPG 也保留，避免删除 Git 忽略的数据后无法重新裁切。396 张 synthetic 在运行时生成，不占额外磁盘。
+
+数据来源：Szentandrási QR 子集与 Chen 等 Paper 1 Figure 9–13（Electronics 2023, 12, 4134），均按原数据说明的 CC BY 4.0 使用。Paper 1 只保留 `type*_a.png` 实际输入；manifest 中旧 `size3` 字段不参与当前自动估计。
+
+## 运行
+
+需要 `numpy` 和带 `wechat_qrcode` 的 `opencv-contrib-python`。
 
 ```bash
-# C++（M1 完成后）
-apps/qrscan_eval --config layers/04_binarize/experiments/configs/estimator_compare.json \
-                 --dataset qr_samples --out layers/04_binarize/experiments/results/<run_id>
+cd layers/04_binarize/experiments
+python -m pip install -r requirements.txt
 
-# Python 参考（迁移前，旧工程）
-cd <old_perception>/tests/qrv2/qr_dynamic_illumination_demo
-python experiments/finder_compare.py
+# 最小测试
+python -m unittest discover -s tests -v
+
+# 小冒烟：2 个来源 ROI，tune-source/held-out 各 1 个
+python run.py --max-bases 2 --tune-bases 1 --out results/smoke
+
+# 完整复验；输出不会覆盖 results/current 的历史主证据
+python run.py --out results/reproduced
 ```
 
-## 指标
+OpenCV 5 明确使用内建 ONNX。OpenCV 4 才需要 `--models /path/to/wechat_qrcode`，目录包含 detect/sr 四个 Caffe 文件。
 
-- 模块尺度：`fail`、`ambiguous`、`error_mean/max`、`≤0.5 px`、`≤1 px`。
-- 解码：original / equalized / binary / union，按 cv2、WeChat、ZXing 分列。
-- 任务码合法率（文本非空 **且** `ParseTaskCode` 通过）。
-- 延迟：p50/p95/p99；注明机器、OpenCV/后端版本、图像尺寸。
-- 质量：`saturation_ratio`、`dark_ratio`、`missing_area_ratio`、PSNR/SSIM。
+新入口只实现原图、默认均衡、优化均衡、Paper 2 和两路早停组合。Paper 1 的旧调参算法不重复保留，其实验行作为历史对照留在 CSV 中。`--tune-bases` 仅用于复现原来的来源隔离，不再进行参数扫描。
 
-## 旧实验基线（待 C++ 复核）
+## 边界
 
-| 数据集 | 变体 | 失败 | 模块误差 mean/max | 三路 union | p50 |
-|---|---|---:|---|---:|---:|
-| 40 光照 | scanline | 0 | 0 / 0 | 40/40 | 105–116 ms |
-| 40 光照 | canny_norm | 0 | 0.06 / 0.143 | 40/40 | 23–25 ms |
-| 11 基础 | scanline | 0 | 0.078 / 0.215 | 11/11 | 137–153 ms |
-| 11 基础 | canny_strict | 2 | 0.83 / 6.457 | 9/11 | 19–22 ms |
-| 11 基础 | canny_norm | 0 | 0.931 / 6.171 | 11/11 | 32–33 ms |
-| 2 透视 | scanline | 0 | — | 1/2 | 98–109 ms |
-| 2 透视 | canny_norm | 0 | — | 1/2 | 19 ms |
-
-> 旧数据是 Python + OpenCV 4.10，不能直接当 C++/Jetson 指标；C++ 结果必须重新测。
-
-## 结果格式
-
-`metrics.json` 至少包含：
-
-```json
-{
-  "dataset": "qr_samples",
-  "subset": "illum",
-  "variant": "hybrid",
-  "n": 40,
-  "module": {"fail": 0, "ambiguous": 0, "error_mean": 0.0, "error_max": 0.0},
-  "decode": {"original": 37, "equalized": 39, "binary": 39, "union": 40},
-  "latency_ms": {"p50": 0.0, "p95": 0.0},
-  "quality": {"saturation_ratio_mean": 0.0, "missing_area_ratio_mean": 0.0}
-}
-```
-
-`report.md` 按 [`docs/04-experiments.md`](../../../docs/04-experiments.md) §6 模板写。
-
-## 验收
-
-- 40 光照：hybrid 模块估计失败 0，三路 union ≥40/40。
-- 11 基础：hybrid 失败 0，union ≥11/11。
-- `blur_1` 不被 Canny 直接采纳；必须回退或低置信度。
-- C++ 与 Python 二值图不一致像素 ≤0.1%，模块尺度差异 0（量化后）。
-- 结果可复现：同一 commit + 配置 + 数据，重复运行逐像素一致。
-
-## 注意
-
-- 不要只报 union；单路退化会被掩盖。
-- 不要用单张冒烟图报告准确率；统计必须用 53 张唯一图。
-- 透视条件下两种估计器都不可靠；不要把透视失败归因于二值化。
+- ROI 已由解码器四边形裁切并透视校正，结果不是端到端检测率。
+- 论文作者的 80 张数据未公开，不声称复现论文的 95%/98.75% 等头条百分比。
+- 历史耗时尚为单次本机测量，只作相对比较，不是 Jetson 或稳定生产延迟。
+- 生产 C++ 已升级为 API v2 并切换为优化均衡单路；离线 Paper 2 代码只用于复核历史对照，不代表生产备用。

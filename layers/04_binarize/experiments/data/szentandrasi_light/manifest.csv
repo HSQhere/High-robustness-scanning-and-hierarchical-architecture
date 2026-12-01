@@ -1,0 +1,24 @@
+file,expected_text,gt_source,roi,roi_margin,roi_source,roi_ok,orig_w,orig_h
+20110817_013.jpg,Love is composed of a single soul inhabiting two bodies. (Aristotle),zxing+wechat,20110817_013.png,0.0,zxing,1,2560,1440
+20110817_030.jpg,Love is like a virus. It can happen to anybody at any time. (Maya Angelou),zxing,20110817_030.png,0.0,zxing,1,2560,1440
+20110817_040.jpg,Love is like a virus. It can happen to anybody at any time. (Maya Angelou),zxing+wechat,20110817_040.png,0.0,zxing,1,2560,1440
+20110817_043.jpg,Intellectual growth should commence at birth and cease only at death. (Albert Einstein),zxing+wechat,20110817_043.png,0.0,zxing,1,2560,1440
+20110817_048.jpg,Love is composed of a single soul inhabiting two bodies. (Aristotle),zxing+wechat,20110817_048.png,0.0,zxing,1,2560,1440
+20110817_089.jpg,You are not angry with people when you laugh at them. Humor teaches tolerance. (W. Somerset Maugham),zxing+wechat,20110817_089.png,0.0,zxing,1,2560,1440
+20110817_096.jpg,I think the next best thing to solving a problem is finding some humor in it. (F.H. Clark),zxing+wechat,20110817_096.png,0.0,zxing,1,2560,1440
+20110817_106.jpg,I think the next best thing to solving a problem is finding some humor in it. (F.H. Clark),zxing,20110817_106.png,0.0,zxing,1,2560,1440
+20110817_143.jpg,,,,,,0,1440,2560
+20110817_175.jpg,"Life is tough, and if you have the ability to laugh at it you have the ability to enjoy it. (Salma Hayek)",zxing+wechat,20110817_175.png,0.0,zxing,1,2560,1440
+20110817_177.jpg,"Science is simply common sense at its best. That is, rigidly accurate in observation, and merciless to fallacy in logic. (Thomas Huxley)",wechat,20110817_177.png,0.0,wechat,1,2560,1440
+20110817_201.jpg,You can make more friends in two months by becoming interested in other people than you can in two years by trying to get other people interested in you. (Dale Carnegie),zxing,20110817_201.png,0.0,zxing,1,2560,1440
+20110817_206.jpg,Courage does not always roar. Sometimes courage is the little voice at the end of the day that says :I will try again tomorrow. (Mary Anne Radmacher),zxing+wechat,20110817_206.png,0.0,zxing,1,1440,2560
+20110817_207.jpg,Education is like a double-edged sword. It may be turned to dangerous uses if it is not properly handled. (Wu Ting-Fang),zxing+wechat,20110817_207.png,0.0,zxing,1,1440,2560
+20110817_211.jpg,Courage is being scared to death but saddling up anyway. (John Wayne),zxing+wechat,20110817_211.png,0.0,zxing,1,2560,1440
+20110817_299.jpg,Success is never final. Failure is never fatal. It is courage that counts. (John Wooden),zxing+wechat,20110817_299.png,0.0,zxing,1,2560,1440
+20110817_317.jpg,Success is never final. Failure is never fatal. It is courage that counts. (John Wooden),zxing+wechat,20110817_317.png,0.0,zxing,1,2560,1440
+20110817_326.jpg,"Love does not make the world go round, love is what makes the ride worthwhile. (Elizabeth Browning    )",zxing,20110817_326.png,0.0,zxing,1,2560,1440
+20110817_355.jpg,"Never be afraid to laugh at yourself. After all, you could be missing out on the joke of the century. (Dame Edna Everage)",zxing+wechat,20110817_355.png,0.0,zxing,1,2560,1440
+20110817_376.jpg,Women marry men hoping they will change. Men marry women hoping they will not. So each is inevitably disappointed. (Albert Einstein),zxing,20110817_376.png,0.0,zxing,1,1440,2560
+20110817_394.jpg,"Never be afraid to laugh at yourself. After all, you could be missing out on the joke of the century. (Dame Edna Everage)",zxing,20110817_394.png,0.0,zxing,1,2560,1440
+20110817_401.jpg,Courage is what it takes to stand up and speak. Courage is also what it takes to sit down and listen. (W. Churchill),zxing+wechat,20110817_401.png,0.0,zxing,1,2560,1440
+20110817_402.jpg,"Love at first sight is easy to understand, it is when two people have been looking at each other for a lifetime that it becomes a miracle. (Amy Bloom)",zxing,20110817_402.png,0.0,zxing,1,2560,1440
